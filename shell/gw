@@ -1,0 +1,72 @@
+# gw — git worktree helper (simple version)
+#
+#   gw add <name> [branch]  →  git worktree add ../<name> -b [branch|feature/<name>]
+#                              (dir prefix: GW_DIR, branch prefix: GW_BRANCH)
+#   gw go <path>            →  cd <path> (as given, no prefix)
+#   gw pick [query]         →  fzf-select a worktree of the current repo, cd into it
+#   gw <anything else>      →  git worktree <anything else>   (pure proxy, verbatim)
+#   gw -v ... | GW_DEBUG=1  →  trace (set -x)
+#
+# Examples:
+#   gw add my-work-1                    ../my-work-1 @ feature/my-work-1
+#   gw add my-work-1 hotfix/my-work-1   ../my-work-1 @ hotfix/my-work-1
+#   gw list
+#   gw remove -f ../my-work-1           (full git syntax: 'remove', not 'rm')
+#   gw go ../my-work-1
+
+gw() {
+  if [[ ${GW_DEBUG:-} == 1 || $1 == -v || $1 == --verbose ]]; then
+    set -x
+    [[ $1 == -v || $1 == --verbose ]] && shift
+  fi
+
+  local cmd=${1:-h}
+  [[ $# -gt 0 ]] && shift
+
+  case $cmd in
+    h|-h|--help)
+      cat <<EOF
+usage: gw add <name> [branch]   create \${GW_DIR:-../}<name> @ [branch|feature/<name>]
+       gw go <path>             cd into <path> (as given)
+       gw pick [query]          fzf-select a worktree, cd into it (query filters)
+       gw <cmd> [args]          proxy → git worktree <cmd> [args]   (list/remove/prune/lock/...)
+       gw -v ...                debug trace
+
+  env:  GW_DIR=../  GW_BRANCH=feature/  GW_DEBUG=1
+
+  ---------------------------------------------------------------------
+
+EOF
+      git worktree -h ;;
+    a|add)
+      local name=$1
+      local branch=${2:-${GW_BRANCH:-feature/}${name}}
+      git worktree add "${GW_DIR:-../}${name}" -b "$branch" "${@:3}" || return
+      print -u2 "ok: ${GW_DIR:-../}${name} @ ${branch}"
+      ;;
+    rm)
+      local _f=() _n=()
+      for x in "$@"; do [[ $x == -* ]] && _f+=($x) || _n+=($x); done
+      local args=(${_f[@]})
+      for n in ${_n[@]}; do
+        [[ $n == (/?|./?*|../?*) ]] && args+=($n) || args+=("${GW_DIR:-../}${n}")
+      done
+      git worktree remove ${args[@]} ;;
+    go)
+      cd "$1" || return 1 ;;
+    p|pick)
+      local rows sel
+      rows=$(git worktree list --porcelain | awk '
+        /^worktree /{p=substr($0,10)}
+        /^branch /{b=substr($0,8); sub("refs/heads/","",b)}
+        /^detached HEAD/{b="(detached)"}
+        /^$/{if(p){printf "%s\t%s\n",p,b;p="";b=""}}
+        END{if(p)printf "%s\t%s\n",p,b}')
+      [[ -z $rows ]] && { print -u2 "gw: no worktrees for $(git rev-parse --show-toplevel 2>/dev/null || pwd)"; return 1 }
+      sel=$(printf '%s\n' "$rows" | fzf --query "${1:-}" | cut -f1)
+      [[ -z $sel ]] && return 1
+      cd "$sel" ;;
+    *)
+      git worktree $cmd $@ ;;
+  esac
+}
