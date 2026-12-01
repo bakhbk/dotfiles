@@ -1,0 +1,83 @@
+# ~/.gitconfig — global git settings + layered identities.
+#
+# Identity is resolved per repository by directory:
+#   default            -> ~/.gitconfig.d/personal.gitconfig
+#   ~/work/**         -> ~/.gitconfig.d/work.gitconfig
+#   a specific dir    -> ~/.gitconfig.d/<slug>.gitconfig (added by git_profile.sh)
+#
+# git reads this file top to bottom; the LAST matching include wins, so specific
+# rules are appended after the general ones. NEVER put a [user] block here.
+#
+# Manage rules with:  ~/dotfiles/git/git_profile.sh {list|check|add|remove}
+
+[core]
+	editor = vim
+	excludesfile = ~/.gitignore
+	autocrlf = input
+
+[include]
+	path = ~/.gitconfig.d/personal.gitconfig
+
+[includeIf "gitdir:~/work/**"]
+	path = ~/.gitconfig.d/work.gitconfig
+
+[includeIf "gitdir:~/projects/**"]
+	path = ~/.gitconfig.d/personal.gitconfig
+
+[fetch]
+	prune = true
+	fsckobjects = true
+
+[pull]
+	rebase = true
+
+[push]
+	default = simple
+	autoSetupRemote = true
+
+[diff]
+	algorithm = histogram
+	submodule = log
+
+[rebase]
+	autoStash = true
+	updateRefs = true
+
+[rerere]
+	enabled = true
+	autoUpdate = true
+
+[merge]
+	conflictStyle = zdiff3
+
+[branch]
+	sort = -committerdate
+
+[status]
+	submoduleSummary = true
+
+[submodule]
+	recurse = true
+
+[transfer]
+	fsckobjects = true
+
+[receive]
+	fsckObjects = true
+
+[init]
+	defaultBranch = main
+
+[alias]
+	db = !sh -c "git branch -d ${1} && git push origin :${1}" -
+	dt = !sh -c "git tag -d ${1} && git push origin :${1}" -
+	gpr = !sh -c "git fetch upstream pull-requests/${1}/from:pr/${1} && git checkout pr/${1}" -
+	sync = !sh -c "git fetch upstream && git checkout main && git merge upstream/main" -
+	authors = shortlog --all -sne
+	commits-by = !sh -c "git log --all --author='${1}'" -
+
+[filter "lfs"]
+	clean = git-lfs clean -- %f
+	smudge = git-lfs smudge -- %f
+	process = git-lfs filter-process
+	required = true

@@ -1,0 +1,36 @@
+# Purpose:
+# Bash adapters for the agent CLI installed to ~/.local/bin/aigent.
+# The agent binary is ~/.local/bin/aigent; these functions only fill in the
+# provider/model defaults from ~/.config/dispatch/providers.conf.
+
+AIGENT_BIN="$HOME/.local/bin/aigent"
+
+_aigent_has_provider() {
+    local conf="$HOME/.config/dispatch/providers.conf" section="$1"
+    [[ -f "$conf" ]] && grep -q "^\[${section}\]" "$conf"
+}
+
+aigent() {
+    if [[ ! -x "$AIGENT_BIN" ]]; then
+        echo "❌ aigent не установлен. Запустите: (установите инструмент отдельно)" >&2
+        return 1
+    fi
+    local extra=()
+    if _aigent_has_provider Gateway; then extra+=(--provider Gateway); fi
+    "$AIGENT_BIN" "${extra[@]}" "$@"
+}
+
+# Shortcut for the local/self-hosted LLM provider. The section name lives in the
+# machine-level ~/.config/dispatch/providers.conf, not in this repo.
+localbot() {
+    local provider="${AIGENT_LOCAL_PROVIDER:-llm}"
+    if [[ ! -x "$AIGENT_BIN" ]]; then
+        echo "❌ aigent не установлен. Запустите: (установите инструмент отдельно)" >&2
+        return 1
+    fi
+    if ! _aigent_has_provider "$provider"; then
+        echo "❌ провайдер [$provider] не найден в ~/.config/dispatch/providers.conf" >&2
+        return 1
+    fi
+    "$AIGENT_BIN" --provider "$provider" "$@"
+}

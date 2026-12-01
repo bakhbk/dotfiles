@@ -1,0 +1,149 @@
+# ADB over Wi-Fi: named multi-device helpers. Registry: ~/.adb-devices (name=serial)
+ADB_REGISTRY="${HOME}/.adb-devices"
+for _a in adbwifi adboff adblist adbconn adbdrop adbto adbrefresh adbname; do
+  unalias "$_a" 2>/dev/null || true
+done
+
+adbhelp() {
+  cat <<'EOF'
+adbwifi  [label] [-ip host] [-p port]   USB -> Wi-Fi ADB (label auto: type-model)
+adbconn  [label|all]                    reconnect registered devices
+adbdrop  [label|all]                    disconnect (fzf picker with no arg)
+adblist                                 name   serial    status
+adbrefresh                              kill-server + adbconn all + adblist
+adbto    label <args>                   adb -s <serial> <args>
+adbname  old new                        rename a label
+EOF
+}
+
+adb_serial() { sed -n "s/^${1}=//p" "$ADB_REGISTRY" 2>/dev/null; }
+adb_names()  { sed -n 's/^\([^=]*\)=.*/\1/p' "$ADB_REGISTRY" 2>/dev/null; }
+adb_usb()    { adb devices | awk '{gsub(/\033\[[0-9;]*m/,""); if ($1 !~ /:/ && $2=="device") print $1}'; }
+adb_status() { adb devices | awk -v k="$1" '{gsub(/\033\[[0-9;]*m/,""); if ($1==k) print $2}'; }
+adb_reg() {
+  local name="$1" serial="$2" tmp
+  [ -f "$ADB_REGISTRY" ] || : > "$ADB_REGISTRY"
+  tmp=$(mktemp)
+  grep -v "^${name}=" "$ADB_REGISTRY" | grep -v "=${serial}$" > "$tmp"
+  printf '%s=%s\n' "$name" "$serial" >> "$tmp"
+  mv "$tmp" "$ADB_REGISTRY"
+}
+adbname() {
+  local s=$(adb_serial "$1")
+  [ -z "$s" ] && { echo "usage: adbname <old> <new> (see adblist)"; return 1; }
+  adb_reg "$2" "$s"
+  echo "renamed: ${1} -> ${2} (${s})"}
+# adb_label <serial> — human readable name from device props (type-model, e.g. tab-<model>)
+adb_label() {
+  local p=$(adb -s "$1" shell "getprop ro.product.model; getprop ro.build.characteristics" </dev/null 2>/dev/null)
+  local m=$(printf '%s\n' "$p" | head -1 | tr -d '[:space:]' | tr 'A-Z' 'a-z')
+  local c=$(printf '%s\n' "$p" | tail -1 | tr -d '[:space:]' | tr 'A-Z' 'a-z')
+  case "$c" in tablet) c=tab ;; tv|television) c=tv ;; default|"") c="" ;; esac
+  echo "${c:+${c}-}${m:-${1%%:*}}"
+}
+adb_ip() {
+  adb -s "$1" shell "ip -4 addr show 2>/dev/null" </dev/null 2>/dev/null | tr -d '\r' | awk '{
+    if ($1=="inet") { ip=$2; sub(/\/.*/,"",ip); if (ip !~ /^127\./) { print ip; exit } } }'
+}
+# adbwifi [label] [-ip host] [-p port] — no -ip: USB device; -ip: TCP already enabled
+adbwifi() {
+  local label="" port=5555 ip="" id="" ids st i=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -ip|--ip) ip="$2"; shift 2 ;;
+      -p|--port) port="$2"; shift 2 ;;
+      -h|--help) adbhelp; return 0 ;;
+      *) label="$1"; shift ;;
+    esac
+  done
+  if [ -z "$ip" ]; then
+    ids=$(adb_usb)
+    case "$(printf '%s\n' "$ids" | grep -c .)" in
+      0) echo "no USB device attached"; return 1 ;;
+      1) id="$ids" ;;
+      *) if [ -t 0 ] && command -v fzf >/dev/null; then
+           id=$(printf '%s\n' "$ids" | fzf --height 20% --reverse --header "Выберите USB устройство:")
+         else
+           id=$(printf '%s\n' "$ids" | head -1); echo "auto-select: ${id} (no interactive fzf)"
+         fi ;;
+    esac
+    [ -z "$id" ] && return 1
+    ip=$(adb_ip "$id")
+    [ -z "$ip" ] && { echo "cannot read IP of ${id}"; return 1; }
+    adb -s "$id" tcpip "$port" >/dev/null || return 1
+    sleep 3
+  fi
+  until [ $i -ge 3 ] || [ "$st" = "device" ]; do
+    i=$((i+1)); adb connect "$ip:$port" >/dev/null; st=$(adb_status "$ip:$port")
+    [ "$st" = "device" ] || sleep 2
+  done
+  [ -z "$label" ] && label=$(sed -n "s/^\([^=]*\)=${ip}:${port}\$/\1/p" "$ADB_REGISTRY" 2>/dev/null | head -1)
+  [ -z "$label" ] && label=$(adb_label "${id:-$ip:$port}")
+  adb_reg "$label" "$ip:$port"
+  echo "registered: ${label} -> ${ip}:${port} (${st:-offline})"
+}
+adbconn() {
+  case "${1:-}" in -h|--help) adbhelp; return 0 ;; esac
+  local n s
+  for n in $(adb_names); do
+    if [ -n "$1" ] && [ "$1" != "all" ] && [ "$1" != "$n" ]; then continue; fi
+    s=$(adb_serial "$n")
+    case "$s" in *:*) adb connect "$s" >/dev/null && echo "${n} -> ${s} ok" ;; esac
+  done
+}
+adbdrop() {
+  case "${1:-}" in -h|--help) adbhelp; return 0 ;; esac
+  local n s
+  if [ -z "$1" ]; then
+    if [ -t 0 ] && command -v fzf >/dev/null; then
+      n=$(adb_names | fzf --height 20% --reverse --header "Отключить устройство:")
+    else
+      echo "usage: adbdrop <label|all>"; return 1
+    fi
+  else
+    n="$1"
+  fi
+  [ -z "$n" ] && return 1
+  if [ "$n" = "all" ]; then
+    for s in $(adb_names); do s=$(adb_serial "$s"); case "$s" in *:*) adb disconnect "$s" 2>/dev/null ;; esac; done
+    return 0
+  fi
+  s=$(adb_serial "$n")
+  [ -z "$s" ] && { echo "unknown: ${n}"; return 1; }
+  case "$s" in
+    *:*) adb disconnect "$s" ;;
+    *) echo "${n} is a USB transport, nothing to disconnect" ;;
+  esac
+}
+adblist() {
+  case "${1:-}" in -h|--help) adbhelp; return 0 ;; esac
+  local s st n out
+  while read -r s st; do
+    n=$(sed -n "s/^\([^=]*\)=${s}\$/\1/p" "$ADB_REGISTRY" 2>/dev/null | head -1)
+    out=$(adb -s "$s" shell "echo adb_alive" </dev/null 2>&1)
+    case "$out" in
+      *adb_alive*) st="alive" ;;
+      *unauthorized*) st="unauthorized — подтверди на устройстве" ;;
+      *) if [ "${s#*:}" != "$s" ]; then
+           adb connect "$s" >/dev/null 2>&1
+           st="re-connecting ($(adb_status "$s"))"
+         else
+           st="not responding"
+         fi ;;
+    esac
+    printf '%-14s %-22s %s\n' "${n:-usb}" "$s" "$st"
+  done < <(adb devices | awk '{gsub(/\033\[[0-9;]*m/,""); if (NF==2 && $2 != "attached") print $1"\t"$2}')
+}
+adbrefresh() {
+  case "${1:-}" in -h|--help) adbhelp; return 0 ;; esac
+  adb kill-server >/dev/null 2>&1
+  adbconn all
+  adblist
+}
+adbto() {
+  case "${1:-}" in -h|--help) adbhelp; return 0 ;; esac
+  local n="$1" s; shift
+  s=$(adb_serial "$n")
+  [ -z "$s" ] && { echo "unknown: ${n} (run adblist)"; return 1; }
+  adb -s "$s" "$@"
+}
