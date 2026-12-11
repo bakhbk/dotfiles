@@ -13,21 +13,65 @@ esac
 
 _has() { whence -p "$1" >/dev/null 2>&1; }
 
-# Clipboard (capability based: works on macOS, Linux/X11, Wayland, Docker)
+# Headless SSH on a GNOME/mutter Wayland host: no DISPLAY is forwarded, but
+# XWayland runs on :0 with a per-login cookie in XDG_RUNTIME_DIR. Resolve it
+# lazily so xclip/xsel work from plain SSH. No-op elsewhere.
+_clip_x_env() {
+    [[ -n "$DISPLAY$WAYLAND_DISPLAY" ]] && return 0
+    local a
+    for a in ${XDG_RUNTIME_DIR:-/run/user/$UID}/.mutter-Xwaylandauth.*(N); do
+        [[ -r $a ]] || continue
+        export DISPLAY=:0 XAUTHORITY=$a
+        return 0
+    done
+    return 1
+}
+
+# OSC 52 fallback: hand bytes to the CLIENT terminal's clipboard through
+# SSH/tmux (needs "set -g allow-passthrough on" in tmux). Terminals without
+# OSC 52 support simply ignore the sequence.
+_clip_osc52() {
+    [[ -w /dev/tty ]] || return 1
+    local b64
+    b64=$(base64 | tr -d '\n')
+    [[ -n "$b64" ]] || return 1
+    printf '\033]52;c;%s\007' "$b64" >/dev/tty
+}
+
+# Clipboard (capability based: works on macOS, Linux/X11, Wayland, Docker).
+# Pick by environment, not just PATH presence: xclip/wl-copy fail without
+# DISPLAY/WAYLAND_DISPLAY (e.g. plain SSH), so fall through instead.
 _clip_copy() {
-    if _has pbcopy; then pbcopy
-    elif _has xclip; then xclip -selection clipboard
-    elif _has xsel; then xsel -b
-    elif _has wl-copy; then wl-copy
-    else return 1; fi
+    if _has pbcopy; then
+        pbcopy
+    elif [[ -n "$SSH_CONNECTION" ]]; then
+        # Remote session: the useful clipboard lives on the client machine.
+        _clip_osc52 || return 1
+    elif [[ -n "$WAYLAND_DISPLAY" ]] && _has wl-copy; then
+        wl-copy
+    elif _clip_x_env && _has xclip; then
+        xclip -selection clipboard
+    elif [[ -n "$DISPLAY" ]] && _has xsel; then
+        xsel -b
+    elif _has base64; then
+        _clip_osc52
+    else
+        return 1
+    fi
 }
 
 _clip_paste() {
-    if _has pbpaste; then pbpaste
-    elif _has xclip; then xclip -selection clipboard -o
-    elif _has xsel; then xsel -b
-    elif _has wl-paste; then wl-paste
-    else return 1; fi
+    if _has pbpaste; then
+        pbpaste
+    elif [[ -n "$WAYLAND_DISPLAY" ]] && _has wl-paste; then
+        wl-paste
+    elif _clip_x_env && _has xclip; then
+        xclip -selection clipboard -o
+    elif [[ -n "$DISPLAY" ]] && _has xsel; then
+        xsel -b
+    else
+        return 1
+    fi
 }
 
 # App data roots (used by clean.sh)
